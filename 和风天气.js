@@ -1,41 +1,41 @@
-// 名称: 精简天气日报 - 和风天气最终版
-// 描述: 使用和风天气API，每3小时运行一次，显示实时天气和未来3小时预报
-// 版本: 5.0 - 完整时间控制版本（无诗句版）
-// 更新时间: 2025-07-20
+// 名称: 精简天气预报 - 和风天气三通知正式版
+// 描述: 实时天气、3小时预报+诗词、晚间三日预报+详细生活指数分三条通知显示
+// 版本: 7.5 - 正式版
+// 更新时间: 2025-12-24
 
 // === API 配置 ===
 const HEFENG_API_KEY = "c67667bda2ec440d9cacddc892f281d5";
 const TENCENT_TOKEN = "F7NBZ-MC3R3-6AV3J-RR75X-KKDTE-EKFLQ";
 
-// 调试模式开关 - 设置为false时按照正常时间逻辑运行
-const DEBUG_MODE = false;
-
 // === 主函数 ===
 function main() {
     console.log("🌤️ 开始获取天气信息...");
-    
-    // 检查运行时间
+
     const isLastRun = isLastRunTime();
     console.log(`🕒 当前时间: ${getCurrentTime()}`);
     console.log(`📅 最后运行时段(22:17及之后): ${isLastRun}`);
-    
-    // 只使用GPS定位 - 使用拦截脚本的键名
+
+    // 只使用GPS定位 - 保持读取天气拦截脚本生成的键名
     const gpsData = $persistentStore.read("accurate_gps_location");
-    
+
     if (gpsData) {
         try {
             const location = JSON.parse(gpsData);
+
+            if (typeof location.latitude === "undefined" || typeof location.longitude === "undefined") {
+                throw new Error("缺少 latitude/longitude 字段");
+            }
+
             console.log("✅ 使用高精度GPS定位");
             console.log(`📍 GPS坐标: ${location.latitude}, ${location.longitude}`);
-            
-            // 使用GPS坐标获取地址信息
+
             getAddressFromGPSCoordinates(location.latitude, location.longitude)
                 .then(address => {
                     getHefengWeather(
-                        location.latitude, 
-                        location.longitude, 
-                        address.province, 
-                        address.city, 
+                        location.latitude,
+                        location.longitude,
+                        address.province,
+                        address.city,
                         address.district,
                         isLastRun
                     );
@@ -59,21 +59,21 @@ function main() {
 function getAddressFromGPSCoordinates(lat, lng) {
     return new Promise((resolve, reject) => {
         const geocoderUrl = `https://apis.map.qq.com/ws/geocoder/v1/?key=${TENCENT_TOKEN}&location=${lat},${lng}`;
-        
+
         $httpClient.get(geocoderUrl, function(error, response, data) {
             if (error) {
                 reject(error);
                 return;
             }
-            
+
             try {
                 const result = JSON.parse(data);
                 if (result.status === 0) {
-                    const address = result.result.address_component;
+                    const address = result.result.address_component || {};
                     resolve({
-                        province: address.province,
-                        city: address.city,
-                        district: address.district,
+                        province: address.province || "",
+                        city: address.city || "",
+                        district: address.district || "",
                         street: address.street || ""
                     });
                 } else {
@@ -86,80 +86,65 @@ function getAddressFromGPSCoordinates(lat, lng) {
     });
 }
 
-// === 获取和风天气数据 ===
+// === 获取和风天气数据 + 诗词 ===
 function getHefengWeather(lat, lng, province, city, district, isLastRun) {
-    console.log("⏳ 获取和风天气数据...");
-    
+    console.log("⏳ 获取和风天气与诗词数据...");
+
     const location = `${lng},${lat}`;
-    
-    // 并行获取核心数据
+    const showAllNotifications = isLastRun;
+
     Promise.all([
         getNowWeather(location),
         getHourlyWeather(location),
-        getDailyWeather(location), // 改为7天预报
-        getAirQuality(location)
-    ]).then(([nowData, hourlyData, dailyData, airData]) => {
-        console.log("✅ 天气数据获取成功");
+        getDailyWeather(location),
+        getAirQuality(location),
+        getWeatherWarning(lat, lng),
+        getRandomPoem(),
+        showAllNotifications ? getAllLivingIndices(location) : Promise.resolve([])
+    ]).then(([nowData, hourlyData, dailyData, airData, warningData, poemData, indicesData]) => {
+        console.log("✅ 天气与诗词数据获取完成");
         console.log(`📅 获取到 ${dailyData.length} 天预报数据`);
-        
-        // 获取明天日期（用于生活指数）
-        const tomorrowDate = dailyData.length > 1 ? dailyData[1]?.fxDate : "";
-        
-        if (DEBUG_MODE) {
-            // 调试模式：每次都发送两个通知，并在日志中显示生活指数
-            console.log("🔧 调试模式：发送两个通知，并在日志中显示生活指数");
-            
-            // 发送今日天气预报（无诗句）
-            processTodayWeather(nowData, hourlyData, dailyData, airData, province, city, district, true);
-            
-            // 间隔1秒后发送未来三天天气预报
-            setTimeout(() => {
-                processThreeDayWeather(dailyData, province, city, district);
-                
-                // 再间隔1秒后获取并记录明日全部生活指数到日志
-                setTimeout(() => {
-                    if (tomorrowDate) {
-                        console.log("📊 开始获取全部生活指数...");
-                        getAllLivingIndices(location, tomorrowDate, province, city, district);
-                    } else {
-                        console.log("❌ 无法获取明天日期，跳过生活指数");
-                        $done();
-                    }
-                }, 1000);
-            }, 1000);
-            
-        } else {
-            // 正常模式：根据时间判断
-            if (isLastRun) {
-                // 22:17及之后：发送两个通知，并在日志中显示生活指数
-                console.log("🌙 22:17最后一次运行，发送明日天气预报并显示生活指数");
-                
-                // 发送今日天气预报（无诗句）
-                processTodayWeather(nowData, hourlyData, dailyData, airData, province, city, district, true);
-                
-                // 间隔1秒后发送未来三天天气预报
-                setTimeout(() => {
-                    processThreeDayWeather(dailyData, province, city, district);
-                    
-                    // 再间隔1秒后获取并记录明日全部生活指数到日志
-                    setTimeout(() => {
-                        if (tomorrowDate) {
-                            console.log("📊 开始获取全部生活指数...");
-                            getAllLivingIndices(location, tomorrowDate, province, city, district);
-                        } else {
-                            console.log("❌ 无法获取明天日期，跳过生活指数");
-                            $done();
-                        }
-                    }, 1000);
-                }, 1000);
-                
-            } else {
-                // 正常时段只显示当天天气（无诗句）
-                console.log("☀️ 正常时段，仅显示当天天气");
-                processTodayWeather(nowData, hourlyData, dailyData, airData, province, city, district, false);
+
+        const tomorrowDate = dailyData.length > 1 && dailyData[1].fxDate
+            ? dailyData[1].fxDate
+            : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+
+        // 【第一条通知】实时天气
+        processTodayWeather(
+            nowData,
+            dailyData,
+            airData,
+            warningData,
+            province,
+            city,
+            district
+        );
+
+        // 隔 1 秒后发送【第二条通知】未来三小时天气预报 + 古诗
+        setTimeout(() => {
+            processHourlyAndPoem(hourlyData, poemData);
+
+            if (!showAllNotifications) {
+                $done();
+                return;
             }
-        }
-        
+
+            // 再隔 1 秒后发送【第三条通知】未来三天天气预报 + 核心生活指数详细描述
+            setTimeout(() => {
+                processThreeDayWeather(dailyData, indicesData);
+
+                console.log("📊 开始记录全部生活指数...");
+                if (Array.isArray(indicesData) && indicesData.length > 0) {
+                    logLivingIndices(indicesData, tomorrowDate, province, city, district);
+                } else {
+                    logDefaultLivingIndices(province, city, district, tomorrowDate);
+                }
+
+                $done();
+            }, 1000);
+
+        }, 1000);
+
     }).catch(error => {
         handleError("天气获取失败", error.message || error);
     });
@@ -169,13 +154,13 @@ function getHefengWeather(lat, lng, province, city, district, isLastRun) {
 function getNowWeather(location) {
     return new Promise((resolve, reject) => {
         const url = `https://devapi.qweather.com/v7/weather/now?key=${HEFENG_API_KEY}&location=${location}`;
-        
+
         $httpClient.get(url, function(error, response, data) {
             if (error) {
                 reject(error);
                 return;
             }
-            
+
             try {
                 const result = JSON.parse(data);
                 if (result.code === "200") {
@@ -194,19 +179,17 @@ function getNowWeather(location) {
 function getHourlyWeather(location) {
     return new Promise((resolve, reject) => {
         const url = `https://devapi.qweather.com/v7/weather/24h?key=${HEFENG_API_KEY}&location=${location}`;
-        
+
         $httpClient.get(url, function(error, response, data) {
             if (error) {
                 reject(error);
                 return;
             }
-            
+
             try {
                 const result = JSON.parse(data);
                 if (result.code === "200") {
-                    // 只取未来3小时的数据
-                    const next3Hours = result.hourly.slice(0, 3);
-                    resolve(next3Hours);
+                    resolve(result.hourly.slice(0, 3));
                 } else {
                     reject(new Error(result.message));
                 }
@@ -220,15 +203,14 @@ function getHourlyWeather(location) {
 // === 获取每日预报 ===
 function getDailyWeather(location) {
     return new Promise((resolve, reject) => {
-        // 改为7天预报API，以获取足够的天数
         const url = `https://devapi.qweather.com/v7/weather/7d?key=${HEFENG_API_KEY}&location=${location}`;
-        
+
         $httpClient.get(url, function(error, response, data) {
             if (error) {
                 reject(error);
                 return;
             }
-            
+
             try {
                 const result = JSON.parse(data);
                 if (result.code === "200") {
@@ -246,323 +228,389 @@ function getDailyWeather(location) {
 
 // === 获取空气质量 ===
 function getAirQuality(location) {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
         const url = `https://devapi.qweather.com/v7/air/now?key=${HEFENG_API_KEY}&location=${location}`;
-        
+
         $httpClient.get(url, function(error, response, data) {
             if (error) {
-                reject(error);
+                resolve({ aqi: "未知", category: "未知", pm2p5: "未知" });
                 return;
             }
-            
+
             try {
                 const result = JSON.parse(data);
                 if (result.code === "200") {
                     resolve(result.now);
                 } else {
-                    // 空气质量API可能失败，返回默认值
-                    resolve({
-                        aqi: "未知",
-                        category: "未知",
-                        pm2p5: "未知"
-                    });
+                    resolve({ aqi: "未知", category: "未知", pm2p5: "未知" });
                 }
             } catch (e) {
-                // 失败时返回默认值
+                resolve({ aqi: "未知", category: "未知", pm2p5: "未知" });
+            }
+        });
+    });
+}
+
+// === 获取天气预警（新版 /weatheralert/v1/current + 旧版 /v7/warning/now 兜底） ===
+function getWeatherWarning(lat, lng) {
+    return new Promise((resolve) => {
+        const latStr = parseFloat(lat).toFixed(2);
+        const lngStr = parseFloat(lng).toFixed(2);
+        const newUrl = `https://devapi.qweather.com/weatheralert/v1/current/${latStr}/${lngStr}?key=${HEFENG_API_KEY}&localTime=true&lang=zh`;
+
+        $httpClient.get(newUrl, function(error, response, data) {
+            if (!error && response && response.status === 200) {
+                try {
+                    const result = JSON.parse(data);
+                    if (result && Array.isArray(result.alerts)) {
+                        if (result.metadata && result.metadata.zeroResult === true) {
+                            resolve({ source: "v1", alerts: [] });
+                            return;
+                        }
+                        resolve({ source: "v1", alerts: result.alerts });
+                        return;
+                    }
+                } catch (e) {
+                    console.log("❌ 新版预警解析失败，尝试旧版接口:", e);
+                }
+            } else {
+                console.log("⚠️ 新版预警接口请求失败，尝试旧版接口");
+            }
+
+            // 旧版兜底
+            const oldUrl = `https://devapi.qweather.com/v7/warning/now?key=${HEFENG_API_KEY}&location=${lng},${lat}`;
+            $httpClient.get(oldUrl, function(oldErr, oldResp, oldData) {
+                if (oldErr || !oldResp || oldResp.status !== 200) {
+                    resolve({ source: "legacy", alerts: [] });
+                    return;
+                }
+
+                try {
+                    const oldResult = JSON.parse(oldData);
+                    if (oldResult.code === "200" && Array.isArray(oldResult.warning)) {
+                        const alerts = oldResult.warning.map(w => ({
+                            eventType: { name: w.typeName || w.title || "气象预警" },
+                            color: { code: (w.level || "").replace("预警", "") },
+                            headline: w.title || `${w.typeName || ""}${w.level || ""}预警`,
+                            description: w.text || "",
+                            instruction: ""
+                        }));
+                        resolve({ source: "legacy", alerts });
+                    } else {
+                        resolve({ source: "legacy", alerts: [] });
+                    }
+                } catch (e) {
+                    resolve({ source: "legacy", alerts: [] });
+                }
+            });
+        });
+    });
+}
+
+// === 获取随机古诗（诗泉接口） ===
+function getRandomPoem() {
+    return new Promise((resolve) => {
+        console.log("📜 正在获取随机诗词...");
+        const url = "https://poetry.palemoky.com/api/poems/random";
+
+        $httpClient.get(url, function(error, response, data) {
+            if (error) {
+                console.log("❌ 诗词请求失败:", error);
+                resolve(null);
+                return;
+            }
+
+            try {
+                const json = JSON.parse(data);
+                const poemData = json.data;
+                if (!poemData) {
+                    resolve(null);
+                    return;
+                }
+
+                const title = poemData.title || "无题";
+                const author = (poemData.author && poemData.author.name) || "佚名";
+                const dynasty = (poemData.dynasty && poemData.dynasty.name) || "";
+                const contentArray = poemData.content || [];
+                const contentStr = contentArray.join("\n");
+
+                console.log(`✅ 诗词获取成功: 《${title}》`);
                 resolve({
-                    aqi: "未知",
-                    category: "未知",
-                    pm2p5: "未知"
+                    title,
+                    author,
+                    dynasty,
+                    contentStr
                 });
+            } catch (e) {
+                console.log("❌ 诗词解析失败:", e);
+                resolve(null);
             }
         });
     });
 }
 
 // === 获取全部生活指数 ===
-function getAllLivingIndices(location, targetDate, province, city, district) {
-    console.log("📊 开始获取全部生活指数数据...");
-    
-    // 使用type=0获取全部天气指数
-    const url = `https://devapi.qweather.com/v7/indices/1d?key=${HEFENG_API_KEY}&location=${location}&type=0`;
-    
-    $httpClient.get(url, function(error, response, data) {
-        if (error) {
-            console.log("❌ 生活指数获取失败:", error);
-            logDefaultLivingIndices(province, city, district, targetDate);
-            return;
-        }
-        
-        try {
-            const result = JSON.parse(data);
-            if (result.code === "200") {
-                console.log(`✅ 成功获取到 ${result.daily.length} 个生活指数`);
-                logLivingIndices(result.daily, targetDate, province, city, district);
-            } else {
-                console.log("❌ 生活指数API返回错误:", result.message);
-                logDefaultLivingIndices(province, city, district, targetDate);
+function getAllLivingIndices(location) {
+    return new Promise((resolve) => {
+        console.log("📊 开始获取全部生活指数数据...");
+        const url = `https://devapi.qweather.com/v7/indices/1d?key=${HEFENG_API_KEY}&location=${location}&type=0`;
+
+        $httpClient.get(url, function(error, response, data) {
+            if (error) {
+                console.log("❌ 生活指数获取失败:", error);
+                resolve([]);
+                return;
             }
-        } catch (e) {
-            console.log("❌ 生活指数数据解析失败:", e);
-            logDefaultLivingIndices(province, city, district, targetDate);
-        }
+
+            try {
+                const result = JSON.parse(data);
+                if (result.code === "200" && Array.isArray(result.daily)) {
+                    console.log(`✅ 成功获取到 ${result.daily.length} 个生活指数`);
+                    resolve(result.daily);
+                } else {
+                    console.log("❌ 生活指数API返回错误:", result.message);
+                    resolve([]);
+                }
+            } catch (e) {
+                console.log("❌ 生活指数数据解析失败:", e);
+                resolve([]);
+            }
+        });
     });
 }
 
-// === 处理当天天气数据（无诗句） ===
-function processTodayWeather(nowData, hourlyData, dailyData, airData, province, city, district, showAllNotifications) {
+// === 第一条通知：实时天气 ===
+function processTodayWeather(nowData, dailyData, airData, warningData, province, city, district) {
     try {
-        // 1. 基础信息
-        const currentTemp = Math.round(nowData.temp);
-        const feelsLike = Math.round(nowData.feelsLike);
+        const currentTemp = Math.round(parseFloat(nowData.temp));
+        const feelsLike = Math.round(parseFloat(nowData.feelsLike));
         const humidity = nowData.humidity;
-        const pressure = Math.round(nowData.pressure);
+        const pressure = Math.round(parseFloat(nowData.pressure));
         const visibility = nowData.vis;
         const windSpeed = nowData.windSpeed;
         const windDir = nowData.windDir;
         const windScale = nowData.windScale;
         const weatherText = nowData.text;
-        const cloud = nowData.cloud || "未知"; // 云量
-        const iconCode = nowData.icon; // 和风天气图标代码
-        
-        // 2. 今日温度范围
-        const todayForecast = dailyData[0];
-        const minTemp = Math.round(todayForecast.tempMin);
-        const maxTemp = Math.round(todayForecast.tempMax);
-        
-        // 3. 空气质量
+        const cloud = nowData.cloud !== undefined && nowData.cloud !== null ? nowData.cloud : "未知";
+        const iconCode = nowData.icon;
+
+        const todayForecast = dailyData[0] || {};
+        const minTemp = Math.round(parseFloat(todayForecast.tempMin));
+        const maxTemp = Math.round(parseFloat(todayForecast.tempMax));
+
         const aqi = airData.aqi;
         const airCategory = airData.category;
         const pm25 = airData.pm2p5;
-        
-        // 4. 降水信息（如果下雨）
-        let precipitation = "";
-        if (nowData.precip && parseFloat(nowData.precip) > 0) {
-            precipitation = `   🌧️ 降水量: ${nowData.precip}mm`;
-        }
-        
-        // 构建通知内容
-        const title = "🌤️ 天气日报";
-        
-        // 显示定位来源
+
         const gpsData = $persistentStore.read("accurate_gps_location");
         let locationSource = "📍";
         if (gpsData) {
-            const location = JSON.parse(gpsData);
-            if (location.source === "weatherkit_apple_full") {
-                locationSource = "📍📡"; // GPS图标+信号图标
+            try {
+                const location = JSON.parse(gpsData);
+                if (location.source === "weatherkit_apple_full") {
+                    locationSource = "📍📡";
+                }
+            } catch (e) {
+                // 忽略
             }
         }
-        
-        // 获取天气图标Emoji
+
         const weatherEmoji = getWeatherEmoji(weatherText);
-        
-        const subtitle = `${locationSource}${province}${city}${district}（${minTemp}℃~${maxTemp}℃）| ${currentTemp}℃ | ${weatherEmoji}${weatherText}`;
-        
+        const title = "🌤️ 天气预报";
+        const subtitle = `${locationSource}${province}${city}${district}（${minTemp}℃~${maxTemp}℃）`;
+
         let body = "";
-        
-        // 实时天气详情
-        body += `🌡️ 实时温度: ${currentTemp}℃\n`;
+
+        // 1. 第一行：实时温度（含当前天气）
+        body += `🌡️ 实时温度: ${currentTemp}℃ ${weatherEmoji}${weatherText}\n`;
+
+        // 2. 第二行：体感温度
         body += `🤒 体感温度: ${feelsLike}℃\n`;
+
+        // 3. 第三行：风力风向
         body += `💨 风力风向: ${windDir} ${windScale}级 (${windSpeed}km/h)\n`;
+
+        // 4. 第四行：相对湿度
         body += `💧 相对湿度: ${humidity}%\n`;
-        body += `📊 大气压强: ${pressure}hPa${precipitation}\n`;
+
+        // 5. 第五行：大气压强
+        body += `📊 大气压强: ${pressure}hPa\n`;
+
+        // 6. 第六行：空气质量
+        body += `🌫️ 空气质量: ${airCategory} (AQI:${aqi})  PM2.5: ${pm25}\n`;
+
+        // 7. 第七行：日出日落
+        const sunrise = formatTimeHM(todayForecast.sunrise);
+        const sunset = formatTimeHM(todayForecast.sunset);
+        body += `🌅 日出: ${sunrise || "--:--"} | 🌇 日落: ${sunset || "--:--"}\n`;
+
+        // 8. 第八行：能见度
         body += `👁️ 能见度: ${visibility}km\n`;
-        body += `☁️ 云量: ${cloud}%\n`;
-        
-        // 空气质量
-        body += `🌫️ 空气质量: ${airCategory} (AQI:${aqi})  PM2.5: ${pm25}\n\n`;
-        
-        // 未来3小时预报 - 时间段格式
-        body += "⏰ 未来3小时预报:\n";
-        hourlyData.forEach((hour, index) => {
-            const timeStr = hour.fxTime;
-            const hourDate = new Date(timeStr);
-            const startHour = hourDate.getHours();
-            const endHour = (startHour + 1) % 24;
-            
-            // 格式化时间
-            const startTime = `${startHour}:00`;
-            const endTime = `${endHour}:00`;
-            
-            const hourTemp = Math.round(hour.temp);
-            const hourWeather = hour.text;
-            const hourEmoji = getWeatherEmoji(hourWeather);
-            
-            body += `     ${startTime}~${endTime} ${hourEmoji}${hourWeather} ${hourTemp}℃\n`;
-        });
-        
-        // 不再添加诗句
-        
-        // 获取天气图标（使用和风天气官方图标）
+
+        // 9. 第九行：云量（有降水则紧跟在后面）
+        const precipVal = nowData.precip && parseFloat(nowData.precip) > 0 ? nowData.precip : null;
+        let cloudLine = `☁️ 云量: ${cloud}%`;
+        if (precipVal) {
+            cloudLine += ` | 🌧️ 降水:${precipVal}mm`;
+        }
+        body += cloudLine + "\n";
+
+        // 10. 第十行及之后：预警信息 + 简短描述（最多45字，刚好3行不截断）
+        const warningDetail = formatWarningDetail(warningData);
+        if (warningDetail) {
+            body += `⚠️ 预警: ${warningDetail.title}\n`;
+            if (warningDetail.shortDesc) {
+                body += `📝 ${warningDetail.shortDesc}\n`;
+            }
+            // 完整信息写入日志
+            console.log("\n⚠️ 完整天气预警信息：");
+            console.log(`   标题: ${warningDetail.title}`);
+            if (warningDetail.fullDesc) console.log(`   描述: ${warningDetail.fullDesc}`);
+            if (warningDetail.instruction) console.log(`   指南: ${warningDetail.instruction}`);
+        }
+
+        body = body.replace(/\n+$/, "");
+
         const iconUrl = getHeWeatherIcon(iconCode);
-        
-        console.log("✅ 准备发送当天天气通知");
-        
-        // 发送通知
+
+        logNotificationContent("第一条：实时天气通知", title, subtitle, body);
+
         $notification.post(title, subtitle, body, {
             "icon": iconUrl
         });
-        
-        // 如果不是要显示所有通知，则结束脚本
-        if (!showAllNotifications) {
-            $done();
-        }
-        
+        console.log("📲 已发送第一条通知（实时天气）");
+
     } catch (e) {
         handleError("天气数据处理失败", e.message);
     }
 }
 
-// === 处理未来三天天气预报 ===
-function processThreeDayWeather(dailyData, province, city, district) {
+// === 第二条通知：未来三小时天气预报 + 古诗 ===
+function processHourlyAndPoem(hourlyData, poemData) {
     try {
-        // 安全检查：确保有足够的数据
-        // 我们需要从第2天开始取3天（明天、后天、大后天），所以至少需要4天的数据
-        if (!dailyData || dailyData.length < 4) {
-            console.log(`⚠️ 天气数据不足: 只有 ${dailyData ? dailyData.length : 0} 天数据`);
-            // 如果没有足够的数据，至少显示可用的天数
-            if (dailyData && dailyData.length >= 2) {
-                // 显示可用的天数（从明天开始）
-                const availableDays = Math.min(3, dailyData.length - 1);
-                console.log(`📊 显示可用的 ${availableDays} 天预报`);
-                
-                // 获取可用天数的预报
-                const futureDays = [];
-                for (let i = 1; i <= availableDays; i++) {
-                    const day = dailyData[i];
-                    const dayMaxTemp = Math.round(day.tempMax);
-                    const dayMinTemp = Math.round(day.tempMin);
-                    const dayWeatherDay = day.textDay;
-                    const dayWeatherNight = day.textNight;
-                    
-                    // 获取日期和星期几
-                    const dayDate = new Date(day.fxDate);
-                    const dayMonth = dayDate.getMonth() + 1;
-                    const dayDay = dayDate.getDate();
-                    const dayWeekday = getWeekday(dayDate.getDay());
-                    
-                    futureDays.push({
-                        date: `${dayMonth}月${dayDay}日`,
-                        weekday: dayWeekday,
-                        weatherDay: dayWeatherDay,
-                        weatherNight: dayWeatherNight,
-                        minTemp: dayMinTemp,
-                        maxTemp: dayMaxTemp
-                    });
-                }
-                
-                // 获取明天天气图标
-                const tomorrowIconDay = dailyData[1]?.iconDay;
-                const tomorrowIconUrl = getHeWeatherIcon(tomorrowIconDay);
-                
-                const title = "📅 明日及未来预报";
-                const subtitle = `📍${province}${city}${district}`;
-                
-                let body = "";
-                
-                // 显示可用的天数预报
-                for (let i = 0; i < futureDays.length; i++) {
-                    const day = futureDays[i];
-                    const dayEmojiDay = getWeatherEmoji(day.weatherDay);
-                    const dayEmojiNight = getWeatherEmoji(day.weatherNight);
-                    
-                    body += `${day.date}（${day.weekday}）\n`;
-                    body += `🌞 白天: ${dayEmojiDay}${day.weatherDay}\n`;
-                    body += `🌙 夜间: ${dayEmojiNight}${day.weatherNight}\n`;
-                    body += `🌡️ 气温: ${day.minTemp}℃~${day.maxTemp}℃\n`;
-                    
-                    if (i < futureDays.length - 1) {
-                        body += "────────────\n";
-                    }
-                }
-                
-                if (futureDays.length < 3) {
-                    body += `\n⚠️ 只获取到 ${futureDays.length} 天预报数据`;
-                }
-                
-                console.log("✅ 准备发送明日及未来天气预报");
-                
-                // 发送通知
-                $notification.post(title, subtitle, body, {
-                    "icon": tomorrowIconUrl
-                });
-                return;
-            } else {
-                throw new Error(`天气数据不足，无法获取未来三天预报。只有 ${dailyData ? dailyData.length : 0} 天数据`);
-            }
+        const title = "⏰ 未来三小时天气预报";
+
+        let body = "";
+
+        if (Array.isArray(hourlyData) && hourlyData.length > 0) {
+            hourlyData.forEach((hour) => {
+                const hourDate = new Date(hour.fxTime);
+                const startHour = hourDate.getHours();
+                const endHour = (startHour + 1) % 24;
+
+                const startTime = `${startHour}:00`;
+                const endTime = `${endHour}:00`;
+
+                const hourTemp = Math.round(parseFloat(hour.temp));
+                const hourWeather = hour.text;
+                const hourEmoji = getWeatherEmoji(hourWeather);
+
+                body += `${startTime}~${endTime} ${hourEmoji}${hourWeather} ${hourTemp}℃\n`;
+            });
         }
-        
-        // 获取未来三天天气信息（跳过今天，取明天、后天、大后天）
+
+        if (poemData) {
+            const dynastyStr = poemData.dynasty ? `（${poemData.dynasty}）` : "";
+            body += `\n📖 《${poemData.title}》——${poemData.author}${dynastyStr}\n`;
+            body += poemData.contentStr;
+        } else {
+            body += "\n📖 诗词获取失败";
+        }
+
+        body = body.replace(/\n+$/, "");
+
+        logNotificationContent("第二条：未来三小时天气预报与诗词通知", title, "", body);
+
+        $notification.post(title, "", body);
+        console.log("📲 已发送第二条通知（未来三小时天气预报+诗词）");
+
+    } catch (e) {
+        handleError("小时预报与诗词处理失败", e.message);
+    }
+}
+
+// === 第三条通知：未来三天天气预报 + 核心生活指数详细描述 ===
+function processThreeDayWeather(dailyData, indicesData) {
+    try {
+        const coreIndexDetail = formatCoreIndicesDetail(indicesData);
+
+        if (!dailyData || dailyData.length < 2) {
+            throw new Error(`天气数据不足，无法获取未来三天预报。只有 ${dailyData ? dailyData.length : 0} 天数据`);
+        }
+
+        const availableCount = Math.min(3, dailyData.length - 1);
         const futureDays = [];
-        const startIndex = 1; // 从明天开始
-        const endIndex = startIndex + 3; // 取三天
-        
-        for (let i = startIndex; i < endIndex; i++) {
+
+        for (let i = 1; i <= availableCount; i++) {
             const day = dailyData[i];
-            const dayMaxTemp = Math.round(day.tempMax);
-            const dayMinTemp = Math.round(day.tempMin);
-            const dayWeatherDay = day.textDay;
-            const dayWeatherNight = day.textNight;
-            const dayIconDay = day.iconDay;
-            
-            // 获取日期和星期几
             const dayDate = new Date(day.fxDate);
             const dayMonth = dayDate.getMonth() + 1;
             const dayDay = dayDate.getDate();
             const dayWeekday = getWeekday(dayDate.getDay());
-            
+
             futureDays.push({
                 date: `${dayMonth}月${dayDay}日`,
                 weekday: dayWeekday,
-                weatherDay: dayWeatherDay,
-                weatherNight: dayWeatherNight,
-                minTemp: dayMinTemp,
-                maxTemp: dayMaxTemp,
-                iconDay: dayIconDay
+                weatherDay: day.textDay,
+                weatherNight: day.textNight,
+                minTemp: Math.round(parseFloat(day.tempMin)),
+                maxTemp: Math.round(parseFloat(day.tempMax)),
+                iconDay: day.iconDay
             });
         }
-        
-        // 获取明天天气图标（使用和风天气官方图标）
+
         const tomorrowIconUrl = getHeWeatherIcon(futureDays[0].iconDay);
-        
-        const title = "📅 明日及未来三天预报";
-        const subtitle = `📍${province}${city}${district}`;
-        
+        const title = "📅 未来三天天气预报";
+
         let body = "";
-        
-        // 显示未来三天预报
+
         for (let i = 0; i < futureDays.length; i++) {
             const day = futureDays[i];
             const dayEmojiDay = getWeatherEmoji(day.weatherDay);
             const dayEmojiNight = getWeatherEmoji(day.weatherNight);
-            
-            body += `${day.date}（${day.weekday}）\n`;
-            body += `🌞 白天: ${dayEmojiDay}${day.weatherDay}\n`;
-            body += `🌙 夜间: ${dayEmojiNight}${day.weatherNight}\n`;
-            body += `🌡️ 气温: ${day.minTemp}℃~${day.maxTemp}℃\n`;
-            
-            if (i < futureDays.length - 1) {
-                body += "────────────\n";
-            }
+
+            body += `${day.date}（${day.weekday}）${dayEmojiDay}${day.weatherDay} / ${dayEmojiNight}${day.weatherNight}  ${day.minTemp}℃~${day.maxTemp}℃\n`;
         }
-        
-        console.log("✅ 准备发送明日及未来三天天气预报");
-        
-        // 发送通知
-        $notification.post(title, subtitle, body, {
+
+        if (availableCount < 3) {
+            body += `⚠️ 只获取到 ${availableCount} 天预报数据\n`;
+        }
+
+        if (coreIndexDetail) {
+            body += `\n────────────\n${coreIndexDetail}`;
+        }
+
+        body = body.replace(/\n+$/, "");
+
+        logNotificationContent("第三条：未来三天天气预报通知", title, "", body);
+
+        $notification.post(title, "", body, {
             "icon": tomorrowIconUrl
         });
-        
+        console.log("📲 已发送第三条通知（未来三天天气预报）");
+
     } catch (e) {
         handleError("明日天气数据处理失败", e.message);
     }
 }
 
+// === 日志输出通知内容 ===
+function logNotificationContent(label, title, subtitle, body) {
+    console.log(`\n📣 [${label}]`);
+    console.log(`标题: ${title}`);
+    if (subtitle) {
+        console.log(`副标题: ${subtitle}`);
+    }
+    console.log("正文:");
+    body.split("\n").forEach(line => {
+        console.log(`   ${line}`);
+    });
+    console.log("");
+}
+
 // === 在日志中记录生活指数 ===
 function logLivingIndices(indices, targetDate, province, city, district) {
     try {
-        // 定义指数类型映射
         const indexTypeMap = {
             "1": { name: "运动指数", emoji: "🏃" },
             "2": { name: "洗车指数", emoji: "🚗" },
@@ -581,41 +629,35 @@ function logLivingIndices(indices, targetDate, province, city, district) {
             "15": { name: "交通指数", emoji: "🚦" },
             "16": { name: "防晒指数", emoji: "🧴" }
         };
-        
-        // 按类型ID排序
-        const sortedIndices = indices.sort((a, b) => {
+
+        const sortedIndices = indices.slice().sort((a, b) => {
             return parseInt(a.type) - parseInt(b.type);
         });
-        
-        // 格式化日期
+
         const dateObj = new Date(targetDate);
         const weekday = getWeekday(dateObj.getDay());
         const month = dateObj.getMonth() + 1;
         const day = dateObj.getDate();
         const formattedDate = `${month}月${day}日 (${weekday})`;
-        
+
         console.log("\n" + "=".repeat(50));
-        console.log("📊 明日全部生活指数 - " + formattedDate);
+        console.log("📊 全部生活指数 - " + formattedDate);
         console.log("📍 " + province + city + district);
         console.log("=".repeat(50));
-        
-        // 记录每个生活指数
-        sortedIndices.forEach((index, i) => {
-            const indexInfo = indexTypeMap[index.type] || { name: "未知指数", emoji: "❓" };
+
+        sortedIndices.forEach((index) => {
+            const indexInfo = indexTypeMap[String(index.type)] || { name: "未知指数", emoji: "❓" };
             console.log(`\n${indexInfo.emoji} ${indexInfo.name} (类型${index.type})`);
             console.log(`   等级: ${index.category} (${index.level}级)`);
             if (index.text && index.text.trim()) {
                 console.log(`   描述: ${index.text}`);
             }
         });
-        
+
         console.log("\n" + "=".repeat(50));
         console.log(`✅ 共获取 ${sortedIndices.length} 个生活指数`);
         console.log("=".repeat(50) + "\n");
-        
-        // 结束脚本
-        $done();
-        
+
     } catch (e) {
         console.log("❌ 生活指数记录失败:", e.message);
         logDefaultLivingIndices(province, city, district, targetDate);
@@ -625,37 +667,115 @@ function logLivingIndices(indices, targetDate, province, city, district) {
 // === 记录默认生活指数到日志（当API失败时使用） ===
 function logDefaultLivingIndices(province, city, district, targetDate) {
     try {
-        // 格式化日期
         const dateObj = targetDate ? new Date(targetDate) : new Date();
         const weekday = getWeekday(dateObj.getDay());
         const month = dateObj.getMonth() + 1;
         const day = dateObj.getDate();
         const formattedDate = `${month}月${day}日 (${weekday})`;
-        
+
         console.log("\n" + "=".repeat(50));
         console.log("📊 生活指数获取失败 - 显示默认值");
         console.log("📍 " + province + city + district + " " + formattedDate);
         console.log("=".repeat(50));
         console.log("\n⚠️ 生活指数数据获取失败，API可能暂时不可用");
         console.log("=".repeat(50) + "\n");
-        
-        // 结束脚本
-        $done();
-        
+
     } catch (e) {
         console.log("❌ 默认生活指数记录失败:", e.message);
-        $done();
     }
 }
 
 // === 辅助函数 ===
+
+// 提取三个核心生活指数的详细描述（去掉类型和等级，只保留指数名+描述）
+function formatCoreIndicesDetail(indices) {
+    if (!Array.isArray(indices) || indices.length === 0) return "";
+
+    const map = {};
+    indices.forEach(item => {
+        map[String(item.type)] = item;
+    });
+
+    const lines = [];
+    if (map["3"] && map["3"].text) {
+        lines.push(`👕 穿衣：${map["3"].text}`);
+    }
+    if (map["5"] && map["5"].text) {
+        lines.push(`☀️ 紫外线：${map["5"].text}`);
+    }
+    if (map["9"] && map["9"].text) {
+        lines.push(`🤧 感冒：${map["9"].text}`);
+    }
+
+    return lines.join("\n");
+}
+
+// 统一解析新版/旧版预警数据，返回标题、简短描述、完整描述、防御指南
+function formatWarningDetail(warningData) {
+    if (!warningData) return null;
+
+    let alerts = [];
+    if (Array.isArray(warningData)) {
+        alerts = warningData;
+    } else if (Array.isArray(warningData.alerts)) {
+        alerts = warningData.alerts;
+    } else if (Array.isArray(warningData.warning)) {
+        alerts = warningData.warning;
+    }
+
+    if (alerts.length === 0) return null;
+
+    const w = alerts[0];
+
+    const colorMap = {
+        white: "白色", gray: "灰色", green: "绿色", blue: "蓝色",
+        yellow: "黄色", amber: "琥珀色", orange: "橙色",
+        red: "红色", purple: "紫色", black: "黑色"
+    };
+
+    let title = "";
+    if (w.headline) {
+        title = w.headline;
+    } else if (w.title) {
+        title = w.title;
+    } else if (w.typeName || w.level) {
+        title = `${w.typeName || ""}${w.level || ""}预警`;
+    } else if (w.eventType && w.eventType.name) {
+        const colorCode = w.color && w.color.code ? colorMap[w.color.code] || w.color.code : "";
+        title = `${w.eventType.name}${colorCode}预警`;
+    } else {
+        title = "气象预警生效中";
+    }
+
+    const fullDesc = (w.description || w.text || "").replace(/\s+/g, " ").trim();
+    const instruction = (w.instruction || "").replace(/\s+/g, " ").trim();
+
+    // 通知里稳定显示3行，安全上限约45字；超过则截到44字加省略号，完整内容写日志
+    let shortDesc = fullDesc || instruction;
+    if (shortDesc.length > 45) {
+        shortDesc = shortDesc.slice(0, 44) + "…";
+    }
+
+    return {
+        title,
+        shortDesc,
+        fullDesc,
+        instruction
+    };
+}
+
+// 从和风时间字符串提取 HH:mm
+function formatTimeHM(timeStr) {
+    if (!timeStr) return "";
+    const match = String(timeStr).match(/(\d{2}:\d{2})/);
+    return match ? match[1] : "";
+}
 
 // 检查是否是22:17及之后
 function isLastRunTime() {
     const now = new Date();
     const hour = now.getHours();
     const minute = now.getMinutes();
-    // 22:17及之后返回true
     return hour > 22 || (hour === 22 && minute >= 17);
 }
 
@@ -668,18 +788,18 @@ function getCurrentTime() {
     return `${hour}:${minute}:${second}`;
 }
 
-// 获取和风天气官方图标（根据图标代码）
+// 获取和风天气官方图标
 function getHeWeatherIcon(iconCode) {
     if (iconCode) {
         return `https://cdn.heweather.com/cond_icon/${iconCode}.png`;
     }
-    return "https://cdn.heweather.com/cond_icon/100.png"; // 默认晴天图标
+    return "https://cdn.heweather.com/cond_icon/100.png";
 }
 
 // 获取天气Emoji
 function getWeatherEmoji(weatherText) {
     if (!weatherText) return "🌤️";
-    
+
     if (weatherText.includes("晴")) {
         return "☀️";
     } else if (weatherText.includes("多云")) {
