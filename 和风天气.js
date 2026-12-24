@@ -422,7 +422,7 @@ function processTodayWeather(nowData, dailyData, airData, warningData, province,
         let body = "";
 
         // 1. 第一行：实时温度（含当前天气）
-        body += `🌡️ 实时温度: ${currentTemp}℃ ${weatherEmoji}${weatherText}\n`;
+        body += `🌡️ 实时温度: ${currentTemp}℃ | ${weatherEmoji}${weatherText}\n`;
 
         // 2. 第二行：体感温度
         body += `🤒 体感温度: ${feelsLike}℃\n`;
