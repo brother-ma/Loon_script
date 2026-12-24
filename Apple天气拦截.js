@@ -1,8 +1,8 @@
-// 名称: 苹果天气GPS拦截器 (优化日志分析版)
+// 名称: 苹果天气GPS拦截器 (日志分析版)
 // 描述: 精准拦截苹果天气GPS坐标，发送简洁通知，在日志中输出周边环境分析报告
-// 版本: 14.0 - 去重与稳定性优化版
+// 版本: 13.1 - 仅去除详细地址末尾冗余道路编号
 // 作者: MaTeng-A
-// 更新时间: 2025-12-23
+// 更新时间: 2025-12-24
 
 console.log("🎯 苹果天气GPS拦截器启动");
 
@@ -282,6 +282,7 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
                         result.result.address ||
                         addressText;
 
+                    // 保持原样拼接，不动标题/副标题
                     if (address.street) {
                         addressText += address.street;
                         if (address.street_number) addressText += address.street_number;
@@ -343,16 +344,8 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
         body += `🌐 坐标精度: 高精度GPS\n`;
         body += `🌎 经纬度: ${lat}, ${lng}\n\n`;
 
-        let finalAddressLine = detailedAddress || addressText;
-        if (result && result.status === 0) {
-            const addr = result.result.address_component || {};
-            const streetAddr = (addr.street || '') + (addr.street_number || '');
-            if (streetAddr && !finalAddressLine.includes(streetAddr)) {
-                finalAddressLine += ` (${streetAddr})`;
-            }
-        }
-
-        body += `🏠 详细地址: ${finalAddressLine}`;
+        // 只去掉详细地址末尾的 (X019)，不再影响副标题/标题
+        body += `🏠 详细地址: ${detailedAddress || addressText}`;
 
         // 静默时段保持原逻辑：23:00 - 06:00 只写日志不弹通知
         const currentHour = new Date().getHours();
