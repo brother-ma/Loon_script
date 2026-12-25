@@ -1,6 +1,6 @@
-// 名称: 苹果天气GPS拦截器 (Loon完整修复版)
-// 描述: 拦截苹果天气GPS坐标，过滤北京/上海残留定位，及时放行并保存真实当前位置
-// 版本: 15.0
+// 名称: 苹果天气GPS拦截器 (Loon修复版)
+// 描述: 拦截苹果天气GPS坐标，过滤北京/上海残留定位，确保及时放行并保存真实当前位置
+// 版本: 15.1
 // 适配: Loon / iOS 15.6.1
 
 console.log("🎯 苹果天气GPS拦截器启动");
@@ -8,14 +8,13 @@ console.log("🎯 苹果天气GPS拦截器启动");
 const TENCENT_TOKEN = "F7NBZ-MC3R3-6AV3J-RR75X-KKDTE-EKFLQ";
 
 // ===== 配置区 =====
-// 屏蔽系统删不掉的北京、上海残留城市
 const IGNORE_CITIES = [
     { name: "北京(残留)", lat: 39.917, lng: 116.417, radiusKm: 12 },
     { name: "上海(残留)", lat: 31.233, lng: 121.500, radiusKm: 12 }
 ];
 
-const DEDUPE_SECONDS = 45; // 相同坐标短时间去重，避免连弹通知
-const REQUEST_TIMEOUT_MS = 1200; // 地址查询最长等待时间，超时立即放行
+const DEDUPE_SECONDS = 45;
+const REQUEST_TIMEOUT_MS = 1500;
 
 const isRequest = typeof $request !== 'undefined';
 console.log(`📱 运行模式: ${isRequest ? '拦截请求' : '手动检查'}`);
@@ -27,11 +26,14 @@ if (isRequest) {
 }
 
 function handleRequest(request) {
-    const ctx = { finished: false };
+    let released = false;
+    let timer = null;
 
-    function finish() {
-        if (ctx.finished) return;
-        ctx.finished = true;
+    // 统一释放：保证 $done({}) 只调用一次，且不会被标志位吞掉
+    function release() {
+        if (released) return;
+        released = true;
+        if (timer) clearTimeout(timer);
         $done({});
     }
 
@@ -43,14 +45,14 @@ function handleRequest(request) {
         url.includes('weather-data.apple.com');
 
     if (!isWeatherUrl) {
-        finish();
+        release();
         return;
     }
 
     const coords = extractWeatherCoordinates(url);
     if (!coords || !isValidCoordinate(coords.lat, coords.lng)) {
         console.log("❌ 未提取到有效坐标，直接放行");
-        finish();
+        release();
         return;
     }
 
@@ -61,8 +63,8 @@ function handleRequest(request) {
     // 1. 过滤北京/上海残留定位
     const ignored = checkIgnoredCity(lat, lng);
     if (ignored) {
-        console.log(`🚫 忽略残留城市: ${ignored.name} (${lat}, ${lng})，直接放行`);
-        finish();
+        console.log(`🚫 忽略残留城市: ${ignored.name} (${lat}, ${lng})`);
+        release();
         return;
     }
 
@@ -75,42 +77,47 @@ function handleRequest(request) {
         const dist = getDistanceKm(lat, lng, lastLat, lastLng);
 
         if (diffSec < DEDUPE_SECONDS && dist < 0.5) {
-            console.log(`⏭️ 重复定位 (${Math.round(diffSec)}秒内, 距离${dist.toFixed(2)}km)，直接放行`);
-            finish();
+            console.log(`⏭️ 重复定位 (${Math.round(diffSec)}秒内)，直接放行`);
+            release();
             return;
         }
     }
 
     console.log(`✅ 捕获有效定位: ${lat}, ${lng}`);
 
-    // 先同步保存坐标，保证和风天气等下游脚本立刻能读到
+    // 先同步保存坐标，供和风天气等脚本读取
     saveLocationData(lat, lng, currentTime);
 
-    // 3. 超时兜底：地址接口太慢也不卡死天气刷新
-    const timer = setTimeout(function() {
-        if (!ctx.finished) {
+    // 3. 超时兜底：避免腾讯地图接口慢导致天气请求卡死
+    timer = setTimeout(function() {
+        if (!released) {
             console.log("⏱️ 地址解析超时，使用基础信息通知并放行");
             sendTimeoutNotification(lat, lng, "weatherkit_apple", currentTime);
-            finish();
+            release();
         }
     }, REQUEST_TIMEOUT_MS);
 
-    // 4. 异步获取详细地址，完成后发送通知并放行
-    getDetailedAddressAndNotify(lat, lng, "weatherkit_apple", currentTime, null, ctx, function() {
-        clearTimeout(timer);
-        finish();
+    // 4. 异步查地址，完成后发通知并释放请求
+    getDetailedAddressAndNotify(lat, lng, "weatherkit_apple", currentTime, null, function() {
+        release();
     });
 }
 
 function handleManualCheck() {
-    console.log("📊 GPS状态手动检查");
+    let finished = false;
+    function finishManual() {
+        if (finished) return;
+        finished = true;
+        $done();
+    }
 
+    console.log("📊 GPS状态手动检查");
     const data = readLocationData();
+
     if (data && data.latitude && data.longitude) {
         try {
             const currentTime = Date.now();
             const timeDiff = Math.round((currentTime - data.timestamp) / 60000);
-            const ctx = { finished: false };
 
             getDetailedAddressAndNotify(
                 parseFloat(data.latitude),
@@ -118,23 +125,17 @@ function handleManualCheck() {
                 "weatherkit_apple",
                 data.timestamp,
                 timeDiff,
-                ctx,
-                function() {
-                    if (!ctx.finished) {
-                        ctx.finished = true;
-                        $done(); // 手动/Cron 任务必须无参数 $done()
-                    }
-                }
+                finishManual
             );
         } catch (e) {
             console.log("❌ 数据解析失败:", e);
             sendSimpleNotification("❌ GPS状态检查失败", "数据解析错误", e.message);
-            $done();
+            finishManual();
         }
     } else {
         console.log("❌ 无GPS定位数据");
         sendSimpleNotification("📍 GPS定位状态", "等待定位数据", "请打开天气App触发定位");
-        $done();
+        finishManual();
     }
 }
 
@@ -238,7 +239,7 @@ function saveLocationData(lat, lng, timestamp) {
 
     $persistentStore.write(JSON.stringify(accurateGpsLocation), "accurate_gps_location");
 
-    console.log("💾 GPS数据已保存 (gps_location_data / accurate_gps_location)");
+    console.log("💾 GPS数据已保存");
 }
 
 function logSurroundingRecommendations(pois, addressText) {
@@ -311,7 +312,6 @@ function logSurroundingRecommendations(pois, addressText) {
 
     if (!hasAnyRecommendation) {
         console.log("\n⚠️ 未识别到指定类别的周边推荐。");
-        console.log("原始POI列表:", pois.map(function(p) { return `${p.title}(${p.category})`; }).join(', '));
     }
 
     console.log("\n========================================\n");
@@ -359,23 +359,11 @@ function sendTimeoutNotification(lat, lng, source, timestamp) {
     postNotificationIfAllowed(title, subtitle, body);
 }
 
-function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinutes, ctx, callback) {
-    function doneOnce() {
-        if (ctx.finished) return;
-        ctx.finished = true;
-        if (callback) callback();
-    }
-
+function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinutes, onComplete) {
     const geocoderUrl = `https://apis.map.qq.com/ws/geocoder/v1/?key=${TENCENT_TOKEN}&location=${lat},${lng}`;
     console.log("🗺️ 获取详细地址信息...");
 
     $httpClient.get(geocoderUrl, function(error, response, data) {
-        // 如果已经被超时兜底放行，则不再重复发通知
-        if (ctx.finished) {
-            console.log("⚠️ 请求已超时放行，忽略延迟返回的地址结果");
-            return;
-        }
-
         let addressText = "地址解析失败";
         let detailedAddress = "";
         let result = null;
@@ -398,7 +386,6 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
 
                     console.log("✅ 地址解析成功:", addressText);
 
-                    // 仅当当前存储坐标仍与本次一致时才回写地址，防止串台
                     const current = readLocationData();
                     if (current && current.latitude && current.longitude &&
                         Math.abs(parseFloat(current.latitude) - lat) < 0.0001 &&
@@ -413,12 +400,11 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
                             accurate.detailedAddress = detailedAddress;
                             $persistentStore.write(JSON.stringify(accurate), "accurate_gps_location");
                         } catch (e2) {
-                            console.log("⚠️ accurate_gps_location 更新地址失败:", e2);
+                            console.log("⚠️ accurate_gps_location 更新失败:", e2);
                         }
                     }
 
                     if (result.result.pois && result.result.pois.length > 0) {
-                        console.log("🛍️ 开始分析周边兴趣点...");
                         logSurroundingRecommendations(result.result.pois, addressText);
                     } else {
                         console.log("📭 周边兴趣点数据为空。");
@@ -470,7 +456,10 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
         body += `🏠 详细地址: ${finalAddressLine}`;
 
         postNotificationIfAllowed(title, subtitle, body);
-        doneOnce();
+
+        if (typeof onComplete === 'function') {
+            onComplete();
+        }
     });
 }
 
