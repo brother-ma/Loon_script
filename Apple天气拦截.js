@@ -1,8 +1,8 @@
 // 名称: 苹果天气GPS拦截器 (日志分析版)
 // 描述: 精准拦截苹果天气GPS坐标，发送简洁通知，在日志中输出周边环境分析报告
-// 版本: 13.1 - 仅去除详细地址末尾冗余道路编号
+// 版本: 13.2 - 兼容 /api/v2 路径与斜杠坐标
 // 作者: MaTeng-A
-// 更新时间: 2025-12-24
+// 更新时间: 2025-12-28
 
 console.log("🎯 苹果天气GPS拦截器启动");
 
@@ -18,10 +18,11 @@ if (isRequest) {
 function handleRequest(request) {
     const url = request.url;
 
-    console.log("📡 拦截到请求:", url.substring(0, 100) + (url.length > 100 ? "..." : ""));
+    // 改成单字符串拼接，Loon 日志可完整显示
+    console.log("📡 拦截到请求: " + (url ? url.substring(0, 100) + (url.length > 100 ? "..." : "") : ""));
 
     // 只处理天气应用的请求
-    if (!url.includes('weatherkit.apple.com')) {
+    if (!url || !url.includes('weatherkit.apple.com')) {
         console.log("🚫 非天气应用请求，跳过处理");
         $done({});
         return;
@@ -81,12 +82,12 @@ function handleManualCheck() {
 
 function extractWeatherCoordinates(url) {
     const weatherPatterns = [
-        // 原有 weather 路径
-        /weatherkit\.apple\.com\/v[12]\/weather\/[^\/]+\/([0-9.-]+)\/([0-9.-]+)/,
-        // 新增 availability 路径兜底
-        /weatherkit\.apple\.com\/v[12]\/availability\/[^\/]+\/([0-9.-]+)\/([0-9.-]+)/,
+        // 兼容 /api/v2/weather/... 和 /v2/weather/...
+        /weatherkit\.apple\.com\/(?:api\/)?v[12]\/weather\/[^\/]+\/([0-9.-]+)\/([0-9.-]+)/,
+        // 兼容 /api/v2/availability/... 和 /v2/availability/...
+        /weatherkit\.apple\.com\/(?:api\/)?v[12]\/availability\/[^\/]+\/([0-9.-]+)\/([0-9.-]+)/,
         // 任意 weatherkit v1/v2 下连续两段坐标
-        /weatherkit\.apple\.com\/v[12]\/[^?]*\/([0-9.-]+)\/([0-9.-]+)/,
+        /weatherkit\.apple\.com\/(?:api\/)?v[12]\/[^?]*\/([0-9.-]+)\/([0-9.-]+)/,
         // query 参数形式
         /[?&]lat=([0-9.-]+)[^&]*[?&]lng=([0-9.-]+)/i,
         /[?&]latitude=([0-9.-]+)[^&]*[?&]longitude=([0-9.-]+)/i,
@@ -126,8 +127,8 @@ function extractWeatherCoordinates(url) {
         }
     }
 
-    // 最后兜底：URL 中直接出现 纬度,经度 连续数字（如 39.9,116.4）
-    const pairPattern = /(?:^|[\/,=&?])(-?\d{1,2}\.\d{3,})\s*[,%2C]+\s*(-?\d{1,3}\.\d{3,})(?:$|[\/,=&?])/;
+    // 最后兜底：URL 中直接出现 纬度/经度 或 纬度,经度 连续数字
+    const pairPattern = /(?:^|[\/,=&?])(-?\d{1,2}\.\d{3,})\s*[,%2C\/]+\s*(-?\d{1,3}\.\d{3,})(?:$|[\/,=&?])/;
     const pairMatch = url.match(pairPattern);
     if (pairMatch && pairMatch[1] && pairMatch[2]) {
         let lat = parseFloat(pairMatch[1]).toFixed(6);
@@ -288,7 +289,7 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
                         if (address.street_number) addressText += address.street_number;
                     }
 
-                    console.log("✅ 地址解析成功:", addressText);
+                    console.log("✅ 地址解析成功: " + addressText);
 
                     // 合并原 getAddressAsync 的回写职责，只在这里写一次
                     const locationData = JSON.parse($persistentStore.read("gps_location_data") || "{}");
@@ -309,15 +310,15 @@ function getDetailedAddressAndNotify(lat, lng, source, timestamp, timeDiffMinute
                     }
 
                 } else {
-                    console.log("❌ 腾讯地图API错误:", result.message);
+                    console.log("❌ 腾讯地图API错误: " + result.message);
                     addressText = "地址解析失败";
                 }
             } else {
-                console.log("❌ 网络请求失败:", error || (response && response.status));
+                console.log("❌ 网络请求失败: " + (error || (response && response.status)));
                 addressText = "网络请求失败";
             }
         } catch (e) {
-            console.log("❌ 地址数据解析错误:", e);
+            console.log("❌ 地址数据解析错误: " + e);
             addressText = "地址解析异常";
         }
 
