@@ -1,7 +1,7 @@
 // 名称: 精简天气预报 - 和风天气三通知正式版
-// 描述: 实时天气、3小时预报+诗词、晚间三日预报+详细生活指数分三条通知显示
-// 版本: 7.5 - 正式版
-// 更新时间: 2025-12-24
+// 描述: 实时天气+3小时预报、预警详细描述+诗词、晚间三日预报+详细生活指数分三条通知显示
+// 版本: 7.7 - 正式版
+// 更新时间: 2025-12-28
 
 // === API 配置 ===
 const HEFENG_API_KEY = "c67667bda2ec440d9cacddc892f281d5";
@@ -109,20 +109,20 @@ function getHefengWeather(lat, lng, province, city, district, isLastRun) {
             ? dailyData[1].fxDate
             : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
-        // 【第一条通知】实时天气
+        // 【第一条通知】实时天气 + 未来3小时预报
         processTodayWeather(
             nowData,
+            hourlyData,
             dailyData,
             airData,
-            warningData,
             province,
             city,
             district
         );
 
-        // 隔 1 秒后发送【第二条通知】未来三小时天气预报 + 古诗
+        // 隔 1 秒后发送【第二条通知】预警与详细描述 + 古诗
         setTimeout(() => {
-            processHourlyAndPoem(hourlyData, poemData);
+            processWarningAndPoem(warningData, poemData);
 
             if (!showAllNotifications) {
                 $done();
@@ -379,8 +379,8 @@ function getAllLivingIndices(location) {
     });
 }
 
-// === 第一条通知：实时天气 ===
-function processTodayWeather(nowData, dailyData, airData, warningData, province, city, district) {
+// === 第一条通知：实时天气 + 未来三小时天气预报 ===
+function processTodayWeather(nowData, hourlyData, dailyData, airData, province, city, district) {
     try {
         const currentTemp = Math.round(parseFloat(nowData.temp));
         const feelsLike = Math.round(parseFloat(nowData.feelsLike));
@@ -421,33 +421,33 @@ function processTodayWeather(nowData, dailyData, airData, warningData, province,
 
         let body = "";
 
-        // 1. 第一行：实时温度（含当前天气）
+        // 1. 实时温度（含当前天气）
         body += `🌡️ 实时温度: ${currentTemp}℃ | ${weatherEmoji}${weatherText}\n`;
 
-        // 2. 第二行：体感温度
+        // 2. 体感温度
         body += `🤒 体感温度: ${feelsLike}℃\n`;
 
-        // 3. 第三行：风力风向
+        // 3. 风力风向
         body += `💨 风力风向: ${windDir} ${windScale}级 (${windSpeed}km/h)\n`;
 
-        // 4. 第四行：相对湿度
+        // 4. 相对湿度
         body += `💧 相对湿度: ${humidity}%\n`;
 
-        // 5. 第五行：大气压强
+        // 5. 大气压强
         body += `📊 大气压强: ${pressure}hPa\n`;
 
-        // 6. 第六行：空气质量
+        // 6. 空气质量
         body += `🌫️ 空气质量: ${airCategory} (AQI:${aqi})  PM2.5: ${pm25}\n`;
 
-        // 7. 第七行：日出日落
+        // 7. 日出日落
         const sunrise = formatTimeHM(todayForecast.sunrise);
         const sunset = formatTimeHM(todayForecast.sunset);
         body += `🌅 日出: ${sunrise || "--:--"} | 🌇 日落: ${sunset || "--:--"}\n`;
 
-        // 8. 第八行：能见度
+        // 8. 能见度
         body += `👁️ 能见度: ${visibility}km\n`;
 
-        // 9. 第九行：云量（有降水则紧跟在后面）
+        // 9. 云量（有降水则紧跟在后面）
         const precipVal = nowData.precip && parseFloat(nowData.precip) > 0 ? nowData.precip : null;
         let cloudLine = `☁️ 云量: ${cloud}%`;
         if (precipVal) {
@@ -455,43 +455,11 @@ function processTodayWeather(nowData, dailyData, airData, warningData, province,
         }
         body += cloudLine + "\n";
 
-        // 10. 第十行及之后：预警信息 + 简短描述（最多45字，刚好3行不截断）
-        const warningDetail = formatWarningDetail(warningData);
-        if (warningDetail) {
-            body += `⚠️ 预警: ${warningDetail.title}\n`;
-            if (warningDetail.shortDesc) {
-                body += `📝 ${warningDetail.shortDesc}\n`;
-            }
-            // 完整信息写入日志
-            console.log("\n⚠️ 完整天气预警信息：");
-            console.log(`   标题: ${warningDetail.title}`);
-            if (warningDetail.fullDesc) console.log(`   描述: ${warningDetail.fullDesc}`);
-            if (warningDetail.instruction) console.log(`   指南: ${warningDetail.instruction}`);
-        }
+        // 与云量隔开一个空行
+        body += "\n";
 
-        body = body.replace(/\n+$/, "");
-
-        const iconUrl = getHeWeatherIcon(iconCode);
-
-        logNotificationContent("第一条：实时天气通知", title, subtitle, body);
-
-        $notification.post(title, subtitle, body, {
-            "icon": iconUrl
-        });
-        console.log("📲 已发送第一条通知（实时天气）");
-
-    } catch (e) {
-        handleError("天气数据处理失败", e.message);
-    }
-}
-
-// === 第二条通知：未来三小时天气预报 + 古诗 ===
-function processHourlyAndPoem(hourlyData, poemData) {
-    try {
-        const title = "⏰ 未来三小时天气预报";
-
-        let body = "";
-
+        // 10. 未来三小时天气预报放在第一条通知最下方
+        body += "⏰ 未来三小时天气预报:\n";
         if (Array.isArray(hourlyData) && hourlyData.length > 0) {
             hourlyData.forEach((hour) => {
                 const hourDate = new Date(hour.fxTime);
@@ -509,6 +477,46 @@ function processHourlyAndPoem(hourlyData, poemData) {
             });
         }
 
+        body = body.replace(/\n+$/, "");
+
+        const iconUrl = getHeWeatherIcon(iconCode);
+
+        logNotificationContent("第一条：实时天气与3小时预报通知", title, subtitle, body);
+
+        $notification.post(title, subtitle, body, {
+            "icon": iconUrl
+        });
+        console.log("📲 已发送第一条通知（实时天气+3小时预报）");
+
+    } catch (e) {
+        handleError("天气数据处理失败", e.message);
+    }
+}
+
+// === 第二条通知：天气预警与详细描述 + 古诗 ===
+function processWarningAndPoem(warningData, poemData) {
+    try {
+        const title = "⚠️ 天气预警与诗词";
+
+        let body = "";
+
+        // 预警放在诗词上方
+        const warningDetail = formatWarningDetail(warningData);
+        if (warningDetail) {
+            body += `⚠️ 预警: ${warningDetail.title}\n`;
+            if (warningDetail.fullDesc) {
+                body += `📝 ${warningDetail.fullDesc}\n`;
+            }
+            // 完整信息写入日志
+            console.log("\n⚠️ 完整天气预警信息：");
+            console.log(`   标题: ${warningDetail.title}`);
+            if (warningDetail.fullDesc) console.log(`   描述: ${warningDetail.fullDesc}`);
+            if (warningDetail.instruction) console.log(`   指南: ${warningDetail.instruction}`);
+        } else {
+            body += `⚠️ 当前无生效预警\n`;
+        }
+
+        // 诗词部分
         if (poemData) {
             const dynastyStr = poemData.dynasty ? `（${poemData.dynasty}）` : "";
             body += `\n📖 《${poemData.title}》——${poemData.author}${dynastyStr}\n`;
@@ -519,13 +527,13 @@ function processHourlyAndPoem(hourlyData, poemData) {
 
         body = body.replace(/\n+$/, "");
 
-        logNotificationContent("第二条：未来三小时天气预报与诗词通知", title, "", body);
+        logNotificationContent("第二条：预警与诗词通知", title, "", body);
 
         $notification.post(title, "", body);
-        console.log("📲 已发送第二条通知（未来三小时天气预报+诗词）");
+        console.log("📲 已发送第二条通知（预警+诗词）");
 
     } catch (e) {
-        handleError("小时预报与诗词处理失败", e.message);
+        handleError("预警与诗词处理失败", e.message);
     }
 }
 
@@ -750,10 +758,10 @@ function formatWarningDetail(warningData) {
     const fullDesc = (w.description || w.text || "").replace(/\s+/g, " ").trim();
     const instruction = (w.instruction || "").replace(/\s+/g, " ").trim();
 
-    // 通知里稳定显示3行，安全上限约45字；超过则截到44字加省略号，完整内容写日志
+    // 第二条通知空间充足，保留完整描述（上限适当放宽到180字以防极端过长）
     let shortDesc = fullDesc || instruction;
-    if (shortDesc.length > 45) {
-        shortDesc = shortDesc.slice(0, 44) + "…";
+    if (shortDesc.length > 180) {
+        shortDesc = shortDesc.slice(0, 179) + "…";
     }
 
     return {
