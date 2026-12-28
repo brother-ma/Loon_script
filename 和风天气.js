@@ -1,6 +1,6 @@
 // 名称: 精简天气预报 - 和风天气三通知正式版
 // 描述: 实时天气+3小时预报、预警详细描述+诗词、晚间三日预报+详细生活指数分三条通知显示
-// 版本: 7.7 - 正式版
+// 版本: 7.7.3 - 正式版（书本图标移至标题并左对齐诗句）
 // 更新时间: 2025-12-28
 
 // === API 配置 ===
@@ -493,39 +493,38 @@ function processTodayWeather(nowData, hourlyData, dailyData, airData, province, 
     }
 }
 
-// === 第二条通知：天气预警与详细描述 + 古诗 ===
+// === 第二条通知：天气预警与详细描述 + 古诗（标题带书本图标，正文左对齐） ===
 function processWarningAndPoem(warningData, poemData) {
     try {
-        const title = "⚠️ 天气预警与诗词";
+        const title = "📖 诗泉";
 
-        let body = "";
+        const blocks = [];
 
-        // 预警放在诗词上方
+        // 有有效预警时显示预警标题与完整描述
         const warningDetail = formatWarningDetail(warningData);
         if (warningDetail) {
-            body += `⚠️ 预警: ${warningDetail.title}\n`;
+            let warningBlock = `⚠️ 预警: ${warningDetail.title}`;
             if (warningDetail.fullDesc) {
-                body += `📝 ${warningDetail.fullDesc}\n`;
+                warningBlock += `\n📝 ${warningDetail.fullDesc}`;
             }
+            blocks.push(warningBlock);
+
             // 完整信息写入日志
             console.log("\n⚠️ 完整天气预警信息：");
             console.log(`   标题: ${warningDetail.title}`);
             if (warningDetail.fullDesc) console.log(`   描述: ${warningDetail.fullDesc}`);
             if (warningDetail.instruction) console.log(`   指南: ${warningDetail.instruction}`);
-        } else {
-            body += `⚠️ 当前无生效预警\n`;
         }
 
-        // 诗词部分
+        // 诗词部分（去掉开头的书本emoji，标题和诗句左对齐）
         if (poemData) {
             const dynastyStr = poemData.dynasty ? `（${poemData.dynasty}）` : "";
-            body += `\n📖 《${poemData.title}》——${poemData.author}${dynastyStr}\n`;
-            body += poemData.contentStr;
+            blocks.push(`《${poemData.title}》——${poemData.author}${dynastyStr}\n${poemData.contentStr}`);
         } else {
-            body += "\n📖 诗词获取失败";
+            blocks.push("诗词获取失败");
         }
 
-        body = body.replace(/\n+$/, "");
+        const body = blocks.join("\n\n");
 
         logNotificationContent("第二条：预警与诗词通知", title, "", body);
 
@@ -605,7 +604,9 @@ function processThreeDayWeather(dailyData, indicesData) {
 // === 日志输出通知内容 ===
 function logNotificationContent(label, title, subtitle, body) {
     console.log(`\n📣 [${label}]`);
-    console.log(`标题: ${title}`);
+    if (title) {
+        console.log(`标题: ${title}`);
+    }
     if (subtitle) {
         console.log(`副标题: ${subtitle}`);
     }
